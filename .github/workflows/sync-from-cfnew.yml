@@ -8,6 +8,10 @@ on:
 jobs:
   sync-release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     
     steps:
       - name: 检出仓库
@@ -20,22 +24,43 @@ jobs:
         run: |
           # 获取最新 release 信息
           echo "正在获取最新发布信息..."
-          LATEST_RELEASE=$(curl -s https://api.github.com/repos/byJoey/cfnew/releases/latest)
+          if ! LATEST_RELEASE=$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/byJoey/cfnew/releases/latest); then
+            echo "::error::获取上游 cfnew 最新 Release 失败（网络或 GitHub API 限流），重试后仍失败"
+            exit 1
+          fi
           
           # 使用 sed 提取版本号（兼容性更好）
           VERSION=$(echo "$LATEST_RELEASE" | sed -n 's/.*"tag_name": "\([^"]*\)".*/\1/p')
           
+          if [ -z "$VERSION" ]; then
+            echo "::error::上游 Release 响应中未找到 tag_name，响应片段："
+            echo "$LATEST_RELEASE" | head -c 500
+            exit 1
+          fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "最新版本: $VERSION"
           
           # 获取所有 assets 文件
           ASSETS_URL=$(echo "$LATEST_RELEASE" | sed -n 's/.*"assets_url": "\([^"]*\)".*/\1/p')
           echo "正在获取文件列表..."
-          ASSETS=$(curl -s "$ASSETS_URL")
+          if [ -z "$ASSETS_URL" ]; then
+            echo "::error::上游 Release 响应中未找到 assets_url"
+            exit 1
+          fi
+          if ! ASSETS=$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$ASSETS_URL"); then
+            echo "::error::获取上游 Release 文件列表失败，重试后仍失败"
+            exit 1
+          fi
           
           # 查找 Pages.zip 文件
           # 使用更可靠的方法查找包含 Pages.zip 的下载 URL
-          DOWNLOAD_URL=$(echo "$ASSETS" | grep -i "Pages\.zip" | grep -o '"browser_download_url": "[^"]*"' | sed 's/"browser_download_url": "\([^"]*\)"/\1/' | head -1)
+          DOWNLOAD_URL=$(echo "$ASSETS" | grep -i "Pages\.zip" | grep -o '"browser_download_url": "[^"]*"' | sed 's/"browser_download_url": "\([^"]*\)"/\1/' | head -1 || true)
           FILE_NAME="Pages.zip"
           
           if [ -z "$DOWNLOAD_URL" ]; then
@@ -102,7 +127,7 @@ jobs:
           fi
           
           echo "正在下载文件: $FILE_NAME"
-          curl -L -o "$FILE_NAME" "$DOWNLOAD_URL"
+          curl -fL --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 10 -o "$FILE_NAME" "$DOWNLOAD_URL"
           
           if [ ! -f "$FILE_NAME" ]; then
             echo "错误：下载失败"
